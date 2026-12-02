@@ -7,7 +7,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.integrate import solve_ivp
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicHermiteSpline, CubicSpline
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -193,21 +193,142 @@ def solve_kg_profile(args):
     )
 
 
-def kg_sp_newtonian_potential(R: np.ndarray, kappa: float) -> np.ndarray:
-    y = kappa * R
-    sp = solve_kg_sp_ground_state(
-        y_max=max(40.0, float(y[-1])),
-        n_grid=max(500, min(1800, int(25 * max(40.0, float(y[-1]))))),
-        tol=1.0e-6,
-    )
-    V = np.interp(y, sp.y, sp.V)
+def kg_sp_newtonian_potential(R: np.ndarray, kappa: float, sp) -> np.ndarray:
+    V = np.interp(kappa * R, sp.y, sp.V)
     return 0.5 * kappa**2 * (V - sp.V_infinity)
+
+
+def kg_sp_lapse_approximation(R: np.ndarray, epsilon: float, sp) -> np.ndarray:
+    kappa = epsilon / np.sqrt(sp.V_infinity)
+    y = sp.y
+    nodes, weights = np.polynomial.legendre.leggauss(8)
+    half = 0.5 * np.diff(y)
+    s = (y[:-1] + half)[:, None] + half[:, None] * nodes
+    field = CubicHermiteSpline(y, sp.F, sp.dF)
+    weighted_gradient = field(s, 1)**2 * (half[:, None] * weights)
+
+    def inward(values):
+        return np.r_[np.cumsum(values[::-1])[::-1], 0.0]
+
+    integral = inward((weighted_gradient * s).sum(axis=1))
+    integral -= y**2 * inward((weighted_gradient / s).sum(axis=1))
+    integral_at_R = CubicSpline(y, integral, extrapolate=False)(kappa * R)
+    return 2.0 * kappa**4 * (0.25 * integral_at_R - field(kappa * R)**2 / 16.0)
+
+
+def plot_potentials(data, *, mass, rho_min, rho_max, output):
+    (_, rho, minus_psi_2, phi_2, local_estimate, _, _, _,
+     minus_psi_0, minus_phi_0, minus_sp_newtonian, minus_psi_2_sp) = data.T
+    mask = (
+        (rho >= rho_min)
+        & (rho <= rho_max)
+        & (local_estimate > local_estimate.max() * 1.0e-10)
+        & (minus_psi_2 > 0.0)
+        & (phi_2 > 0.0)
+    )
+    static_mask = (
+        (rho >= rho_min)
+        & (rho <= rho_max)
+        & (minus_psi_0 > 0.0)
+        & (minus_phi_0 > 0.0)
+        & (minus_sp_newtonian > 0.0)
+    )
+
+    plt.rcParams.update({"font.size": 12})
+    fig, axes = plt.subplots(1, 3, figsize=(17.2, 4.5), sharex=True)
+
+    axes[0].plot(
+        rho[mask],
+        minus_psi_2[mask],
+        lw=2.3,
+        color="#245f9e",
+        label=r"$-\Psi_2^{\mathrm{overlap}}$",
+    )
+    axes[0].plot(
+        rho[mask],
+        local_estimate[mask],
+        lw=2.0,
+        color="k",
+        ls="--",
+        label="plane-wave approx.",
+    )
+    axes[0].plot(
+        rho[mask],
+        minus_psi_2_sp[mask],
+        lw=2.2,
+        color="#b2442c",
+        ls="--",
+        label="better approx.",
+        zorder=4,
+    )
+    axes[0].set_yscale("log")
+    axes[0].set_xlabel(r"$\tilde{\rho}=\epsilon R$")
+    axes[0].set_ylabel(r"$-\Psi_2$")
+    axes[0].grid(True, alpha=0.25)
+    axes[0].legend(fontsize=10)
+
+    axes[1].plot(
+        rho[mask],
+        phi_2[mask],
+        lw=2.3,
+        color="#b2442c",
+        label=r"$\Phi_2^{\mathrm{overlap}}$",
+    )
+    axes[1].plot(
+        rho[mask],
+        local_estimate[mask],
+        lw=2.0,
+        color="k",
+        ls="--",
+        label="local approx.",
+    )
+    axes[1].set_yscale("log")
+    axes[1].set_xlabel(r"$\tilde{\rho}=\epsilon R$")
+    axes[1].set_ylabel(r"$\Phi_2$")
+    axes[1].grid(True, alpha=0.25)
+    axes[1].legend(fontsize=10)
+
+    axes[2].plot(
+        rho[static_mask],
+        minus_psi_0[static_mask],
+        lw=2.3,
+        color="#245f9e",
+        label=r"$-\Psi_0^{\mathrm{PG}}$",
+    )
+    axes[2].plot(
+        rho[static_mask],
+        minus_phi_0[static_mask],
+        lw=2.3,
+        color="#b2442c",
+        label=r"$-\Phi_0^{\mathrm{PG}}$",
+    )
+    axes[2].plot(
+        rho[static_mask],
+        minus_sp_newtonian[static_mask],
+        lw=2.0,
+        color="k",
+        ls="--",
+        label="KG SP",
+    )
+    axes[2].set_yscale("log")
+    axes[2].set_xlabel(r"$\tilde{\rho}=\epsilon R$")
+    axes[2].grid(True, alpha=0.25)
+    axes[2].legend(fontsize=10)
+
+    fig.suptitle(
+        "Metric potentials of a KG oscillaton in Poisson-like gauge, "
+        + rf"$\mu M_{{\mathrm{{ADM}}}} = {mass:.9g}$"
+    )
+    fig.tight_layout()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output, dpi=190)
+    plt.close(fig)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target-mass", type=float, default=0.1)
-    parser.add_argument("--jmax", type=int, default=2)
+    parser.add_argument("--jmax", type=int, default=4)
     parser.add_argument("--n-grid", type=int, default=1200)
     parser.add_argument("--n-time", type=int, default=96)
     parser.add_argument("--tol", type=float, default=1.0e-8)
@@ -243,7 +364,13 @@ def main() -> None:
     rho = epsilon * result["R"]
     minus_psi_2 = 0.5 * result["h00_2"]
     local_estimate = result["phi1_pg"] ** 2 / 16.0
-    minus_sp_newtonian = -kg_sp_newtonian_potential(result["R"], kappa)
+    sp = solve_kg_sp_ground_state(
+        y_max=max(52.0, 1.25 * max(kappa, epsilon) * result["R"][-1]),
+        n_grid=1100,
+        tol=2.0e-8,
+    )
+    minus_sp_newtonian = -kg_sp_newtonian_potential(result["R"], kappa, sp)
+    minus_psi_2_sp = kg_sp_lapse_approximation(result["R"], epsilon, sp)
 
     data = np.column_stack(
         (
@@ -258,6 +385,7 @@ def main() -> None:
             result["minus_psi_0"],
             result["minus_phi_0"],
             minus_sp_newtonian,
+            minus_psi_2_sp,
         )
     )
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
@@ -268,105 +396,12 @@ def main() -> None:
         header=(
             "R,rho,minus_Psi2_num,Phi2_num,phi1_pg_sq_over_16,"
             "phi1_pg,h00_2_num,chi_2_num,"
-            "minus_Psi0_PG,minus_Phi0_PG,minus_PhiN_SP"
+            "minus_Psi0_PG,minus_Phi0_PG,minus_PhiN_SP,minus_Psi2_SP"
         ),
     )
 
-    mask = (
-        (rho >= args.plot_rho_min)
-        & (rho <= args.plot_rho_max)
-        & (local_estimate > local_estimate.max() * 1.0e-10)
-        & (minus_psi_2 > 0.0)
-        & (result["metric_phi_2"] > 0.0)
-    )
-    static_mask = (
-        (rho >= args.plot_rho_min)
-        & (rho <= args.plot_rho_max)
-        & (result["minus_psi_0"] > 0.0)
-        & (result["minus_phi_0"] > 0.0)
-        & (minus_sp_newtonian > 0.0)
-    )
-
-    plt.rcParams.update({"font.size": 12})
-    fig, axes = plt.subplots(1, 3, figsize=(17.2, 4.5), sharex=True)
-
-    axes[0].plot(
-        rho[mask],
-        minus_psi_2[mask],
-        lw=2.3,
-        color="#245f9e",
-        label=r"$-\Psi_2^{\mathrm{overlap}}$",
-    )
-    axes[0].plot(
-        rho[mask],
-        local_estimate[mask],
-        lw=2.0,
-        color="k",
-        ls="--",
-        label="local approx.",
-    )
-    axes[0].set_yscale("log")
-    axes[0].set_xlabel(r"$\tilde{\rho}=\epsilon R$")
-    axes[0].set_ylabel(r"$-\Psi_2$")
-    axes[0].grid(True, alpha=0.25)
-    axes[0].legend(fontsize=10)
-
-    axes[1].plot(
-        rho[mask],
-        result["metric_phi_2"][mask],
-        lw=2.3,
-        color="#b2442c",
-        label=r"$\Phi_2^{\mathrm{overlap}}$",
-    )
-    axes[1].plot(
-        rho[mask],
-        local_estimate[mask],
-        lw=2.0,
-        color="k",
-        ls="--",
-        label="local approx.",
-    )
-    axes[1].set_yscale("log")
-    axes[1].set_xlabel(r"$\tilde{\rho}=\epsilon R$")
-    axes[1].set_ylabel(r"$\Phi_2$")
-    axes[1].grid(True, alpha=0.25)
-    axes[1].legend(fontsize=10)
-
-    axes[2].plot(
-        rho[static_mask],
-        result["minus_psi_0"][static_mask],
-        lw=2.3,
-        color="#245f9e",
-        label=r"$-\Psi_0^{\mathrm{PG}}$",
-    )
-    axes[2].plot(
-        rho[static_mask],
-        result["minus_phi_0"][static_mask],
-        lw=2.3,
-        color="#b2442c",
-        label=r"$-\Phi_0^{\mathrm{PG}}$",
-    )
-    axes[2].plot(
-        rho[static_mask],
-        minus_sp_newtonian[static_mask],
-        lw=2.0,
-        color="k",
-        ls="--",
-        label="KG SP",
-    )
-    axes[2].set_yscale("log")
-    axes[2].set_xlabel(r"$\tilde{\rho}=\epsilon R$")
-    axes[2].grid(True, alpha=0.25)
-    axes[2].legend(fontsize=10)
-
-    fig.suptitle(
-        "Metric potentials of a KG oscillaton in Poisson-like gauge, "
-        + rf"$\mu M_{{\mathrm{{ADM}}}} = {zero_mode_mass(profile):.9g}$"
-    )
-    fig.tight_layout()
-    args.plot.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.plot, dpi=190)
-    plt.close(fig)
+    plot_potentials(data, mass=zero_mode_mass(profile), rho_min=args.plot_rho_min,
+                    rho_max=args.plot_rho_max, output=args.plot)
 
     summary_mask = (
         (rho >= 0.05)

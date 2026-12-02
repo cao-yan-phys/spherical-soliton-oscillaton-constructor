@@ -220,6 +220,90 @@ def proca_sp_arrays_for_mass(x: np.ndarray, target_mass: float):
     return scaled.as_metric_arrays(x), scaled
 
 
+def plot_profiles(data, *, kg_mass, proca_mass, kg_eps, proca_eps, output):
+    rho = data["rho"]
+    colors = {
+        "kg": "#245f9e",
+        "proca": "#b2442c",
+        "nr": "#000000",
+    }
+    fig, axes = plt.subplots(2, 2, figsize=(12.6, 8.0))
+    fields = [
+        ("A0", r"$A_0(\rho)-1$"),
+        ("C0", r"$C_0(\rho)-1$"),
+        ("M0", r"$M(<\rho)$"),
+    ]
+    for ax, (field, ylabel) in zip(axes.flat[:3], fields):
+        offset = 1.0 if field != "M0" else 0.0
+        ax.plot(
+            rho,
+            data[f"{field}_kg"] - offset,
+            color=colors["kg"],
+            lw=2.0,
+            label=r"$\mathrm{KG}$",
+        )
+        ax.plot(
+            rho,
+            data[f"{field}_proca"] - offset,
+            color=colors["proca"],
+            lw=2.0,
+            label=r"$\mathrm{Proca}$",
+        )
+        ax.plot(
+            rho,
+            data[f"{field}_proca_sp"] - offset,
+            color=colors["nr"],
+            lw=2.0,
+            ls="-.",
+            label=r"$\mathrm{Proca\ SP}$",
+        )
+        ax.plot(
+            rho,
+            data[f"{field}_kg_sp"] - offset,
+            color=colors["nr"],
+            lw=2.0,
+            ls="--",
+            label=r"$\mathrm{KG\ SP}$",
+        )
+        ax.set_xlabel(r"$\rho=\kappa x$")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, alpha=0.25)
+
+    axes.flat[0].legend(loc="upper right", fontsize=10, frameon=True)
+
+    ax = axes.flat[3]
+    ax.plot(rho, data["A2_kg"], color=colors["kg"], lw=2.0, label=r"$A_2^{\rm KG}$")
+    ax.plot(
+        rho,
+        data["C2_kg"],
+        color=colors["kg"],
+        lw=2.0,
+        ls="--",
+        label=r"$C_2^{\rm KG}$",
+    )
+    ax.plot(rho, data["A2_proca"], color=colors["proca"], lw=2.0, label=r"$A_2^{\rm Proca}$")
+    ax.plot(
+        rho,
+        data["C2_proca"],
+        color=colors["proca"],
+        lw=2.0,
+        ls="--",
+        label=r"$C_2^{\rm Proca}$",
+    )
+    ax.set_xlabel(r"$\rho=\kappa x$")
+    ax.grid(True, alpha=0.25)
+    ax.legend(fontsize=8)
+
+    fig.suptitle(
+        rf"KG: $\mu M_{{\rm ADM}}={kg_mass:.9g},\ \epsilon={kg_eps:.4g}$" "\n"
+        rf"Proca: $\mu M_{{\rm ADM}}={proca_mass:.9g},\ \epsilon={proca_eps:.4g}$"
+        r"  ($\epsilon=\sqrt{1-\omega^2}$)"
+    )
+    fig.tight_layout()
+    fig.savefig(output, dpi=180)
+    plt.close(fig)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target-mass", type=float, default=2.0e-3)
@@ -270,109 +354,14 @@ def main() -> None:
     A2_proca = metric_mode(proca, "A", 2, x)
     C2_proca = metric_mode(proca, "C", 2, x)
 
+    data = {"x": x, "rho": rho}
+    for suffix, arrays in (("kg", kg_arrays), ("proca", proca_arrays),
+                           ("proca_sp", proca_sp), ("kg_sp", kg_sp)):
+        data.update({f"{field}_{suffix}": arrays[field] for field in ("A0", "C0", "M0")})
+    data.update(A2_kg=A2_kg, C2_kg=C2_kg, A2_proca=A2_proca, C2_proca=C2_proca)
     args.output_csv.parent.mkdir(parents=True, exist_ok=True)
-    np.savetxt(
-        args.output_csv,
-        np.column_stack(
-            (
-                x,
-                rho,
-                kg_arrays["A0"],
-                kg_arrays["C0"],
-                kg_arrays["M0"],
-                proca_arrays["A0"],
-                proca_arrays["C0"],
-                proca_arrays["M0"],
-                proca_sp["A0"],
-                proca_sp["C0"],
-                proca_sp["M0"],
-                kg_sp["A0"],
-                kg_sp["C0"],
-                kg_sp["M0"],
-                A2_kg,
-                C2_kg,
-                A2_proca,
-                C2_proca,
-            )
-        ),
-        delimiter=",",
-        header=(
-            "x,rho,A0_kg,C0_kg,M0_kg,A0_proca,C0_proca,M0_proca,"
-            "A0_proca_sp,C0_proca_sp,M0_proca_sp,"
-            "A0_kg_sp,C0_kg_sp,M0_kg_sp,A2_kg,C2_kg,A2_proca,C2_proca"
-        ),
-    )
-
-    colors = {
-        "kg": "#245f9e",
-        "proca": "#b2442c",
-        "nr": "#000000",
-    }
-    fig, axes = plt.subplots(2, 2, figsize=(12.6, 8.0))
-    fields = [
-        ("A0", r"$A_0(\rho)-1$"),
-        ("C0", r"$C_0(\rho)-1$"),
-        ("M0", r"$M(<\rho)$"),
-    ]
-    for ax, (field, ylabel) in zip(axes.flat[:3], fields):
-        offset = 1.0 if field != "M0" else 0.0
-        ax.plot(
-            rho,
-            kg_arrays[field] - offset,
-            color=colors["kg"],
-            lw=2.0,
-            label=r"$\mathrm{KG}$",
-        )
-        ax.plot(
-            rho,
-            proca_arrays[field] - offset,
-            color=colors["proca"],
-            lw=2.0,
-            label=r"$\mathrm{Proca}$",
-        )
-        ax.plot(
-            rho,
-            proca_sp[field] - offset,
-            color=colors["nr"],
-            lw=2.0,
-            ls="-.",
-            label=r"$\mathrm{Proca\ SP}$",
-        )
-        ax.plot(
-            rho,
-            kg_sp[field] - offset,
-            color=colors["nr"],
-            lw=2.0,
-            ls="--",
-            label=r"$\mathrm{KG\ SP}$",
-        )
-        ax.set_xlabel(r"$\rho=\kappa x$")
-        ax.set_ylabel(ylabel)
-        ax.grid(True, alpha=0.25)
-        ax.legend(fontsize=8)
-
-    ax = axes.flat[3]
-    ax.plot(rho, A2_kg, color=colors["kg"], lw=2.0, label=r"$A_2^{\rm KG}$")
-    ax.plot(
-        rho,
-        C2_kg,
-        color=colors["kg"],
-        lw=2.0,
-        ls="--",
-        label=r"$C_2^{\rm KG}$",
-    )
-    ax.plot(rho, A2_proca, color=colors["proca"], lw=2.0, label=r"$A_2^{\rm Proca}$")
-    ax.plot(
-        rho,
-        C2_proca,
-        color=colors["proca"],
-        lw=2.0,
-        ls="--",
-        label=r"$C_2^{\rm Proca}$",
-    )
-    ax.set_xlabel(r"$\rho=\kappa x$")
-    ax.grid(True, alpha=0.25)
-    ax.legend(fontsize=8)
+    np.savetxt(args.output_csv, np.column_stack(tuple(data.values())),
+               delimiter=",", header=",".join(data))
 
     kg_eps = np.sqrt(max(0.0, 1.0 - kg.omega**2))
     proca_eps = np.sqrt(max(0.0, 1.0 - proca.omega**2))
@@ -385,16 +374,8 @@ def main() -> None:
         residuals[(field, "kg_sp_vs_full")] = relative_l2_residual(
             rho, kg_arrays[field], kg_sp[field], offset=offset
         )
-    fig.suptitle(
-        rf"$\mu M_{{\rm ADM}}^{{\rm KG}}={kg.mass:.9g},\ "
-        rf"\mu M_{{\rm ADM}}^{{\rm Proca}}={proca.mass:.9g},\ "
-        rf"\epsilon_{{\rm KG}}={kg_eps:.4g},\ "
-        rf"\epsilon_{{\rm Proca}}={proca_eps:.4g}\ "
-        rf"(\epsilon=\sqrt{{1-\omega^2}})$"
-    )
-    fig.tight_layout()
-    fig.savefig(args.plot, dpi=180)
-    plt.close(fig)
+    plot_profiles(data, kg_mass=kg.mass, proca_mass=proca.mass, kg_eps=kg_eps,
+                  proca_eps=proca_eps, output=args.plot)
 
     print(f"kg_phi1_center:          {kg.phi1_center:.15e}")
     print(f"kg_mu_madm:              {kg.mass:.15e}")
